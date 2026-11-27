@@ -215,14 +215,23 @@ test_that("buildDMRs preserves non-tabular columns in TSV outputs", {
     output_prefix <- tempfile("cment-synth-")
     withr::defer(unlink(Sys.glob(paste0(output_prefix, "*"))))
 
-    dmrs <- expect_no_error(runSyntheticBuildDMRs(
-        fixture,
-        covariates = c("Age", "Gender"),
-        entanglement = "weak",
-        max_bridge_extension_gaps = 1,
-        max_bridge_seeds_gaps = 1,
-        output_prefix = output_prefix
-    ))
+    withr::local_options(list(CMEnt.verbose = 0, CMEnt.chr_njobs = 2L))
+    export_log <- capture.output(
+        dmrs <- expect_no_error(runSyntheticBuildDMRs(
+            fixture,
+            covariates = c("Age", "Gender"),
+            entanglement = "weak",
+            max_bridge_extension_gaps = 1,
+            max_bridge_seeds_gaps = 1,
+            output_prefix = output_prefix,
+            njobs = 2L,
+            verbose = 2
+        )),
+        type = "message"
+    )
+    expect_false(any(grepl("No previous step time recorded", export_log, fixed = TRUE)))
+    expect_true(any(grepl("Saving DMRs...", export_log, fixed = TRUE)))
+    expect_true(any(grepl("DMRs saved.*took", export_log)))
 
     dmrs_file <- paste0(output_prefix, ".dmrs.tsv.gz")
     beta_file <- paste0(output_prefix, ".seeds_beta.tsv.gz")

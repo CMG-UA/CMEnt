@@ -4541,6 +4541,7 @@ buildDMRs <- function(
     }
 
     if (!is.null(output_prefix_dot)) {
+        .log_step("Saving DMRs...", level = 2)
         # Persist beta values for retained DMR sites alongside the result table,
         # so the viewer can reconstruct the selected detection samples.
         viewer_sites <- unique(unlist(lapply(S4Vectors::mcols(final_dmrs_granges)$sites, .splitCsvValues), use.names = FALSE))

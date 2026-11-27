@@ -25,6 +25,12 @@ BUG FIXES
 
     o Accelerated Stouffer's p-value estimation
 
+    o Compute motif interactions in blocks and build connected components from
+      retained links, avoiding dense DMR-by-DMR similarity and adjacency matrices.
+
+    o Start the DMR export timer before reporting completion, avoiding a missing
+      step-time warning after chromosome-parallel discovery.
+
 
 CHANGES IN VERSION 0.99.14
 --------------------------

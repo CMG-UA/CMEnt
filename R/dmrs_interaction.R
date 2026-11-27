@@ -499,30 +499,19 @@ extractDMRMotifs <- function(
 }
 
 
-.extractMotifsSimilarity <- function(dmrs, motif_site_flank_size = 5) {
-    if (inherits(dmrs, "GRanges")) {
-        pwms <- S4Vectors::mcols(dmrs)$pwm
-    } else {
-        pwms <- dmrs[, "pwm"]
-    }
-    if (length(pwms) == 0) {
-        return(matrix(0, nrow = 0, ncol = 0))
-    }
+.prepareMotifSimilarity <- function(dmrs, motif_site_flank_size) {
+    pwms <- if (inherits(dmrs, "GRanges")) S4Vectors::mcols(dmrs)$pwm else dmrs[, "pwm"]
     valid_pwms <- vapply(pwms, function(x) {
         is.matrix(x) &&
             nrow(x) == length(Biostrings::DNA_BASES) &&
             ncol(x) >= 2 * motif_site_flank_size + 2L
     }, logical(1))
-    ret <- matrix(0, nrow = length(pwms), ncol = length(pwms))
     if (!any(valid_pwms)) {
-        return(ret)
+        return(list(vectors = matrix(numeric(), 0, 0), indices = integer(), positions = 1, n = length(pwms)))
     }
     site_cols <- c(motif_site_flank_size + 1, motif_site_flank_size + 2)
-    # Compare motifs with a position-aware centered cosine:
-    # 1) remove central site positions,
-    # 2) center base frequencies around 0.25,
-    # 3) normalize each position independently,
-    # 4) average similarity over positions.
+    # Remove central CpG positions, then normalize each centered position before
+    # averaging its cosine similarity with the corresponding position in another motif.
     valid_pwm_list <- pwms[valid_pwms]
     pwm_vectors <- lapply(valid_pwm_list, function(x) {
         keep_cols <- setdiff(seq_len(ncol(x)), site_cols)
@@ -532,13 +521,74 @@ extractDMRMotifs <- function(
         x <- sweep(x, 2, col_norms, "/")
         as.vector(x)
     })
-    pwm_matrix <- do.call(cbind, pwm_vectors)
-    num_positions <- max(1, ncol(valid_pwm_list[[1]]) - 2)
-    valid_ret <- crossprod(pwm_matrix) / num_positions
-    valid_ret[valid_ret > 1] <- 1
-    valid_ret[valid_ret < -1] <- -1
-    ret[valid_pwms, valid_pwms] <- valid_ret
+    list(
+        vectors = do.call(cbind, pwm_vectors),
+        indices = which(valid_pwms),
+        positions = max(1, ncol(valid_pwm_list[[1]]) - 2),
+        n = length(pwms)
+    )
+}
+
+.extractMotifsSimilarity <- function(dmrs, motif_site_flank_size = 5) {
+    motifs <- .prepareMotifSimilarity(dmrs, motif_site_flank_size)
+    ret <- matrix(0, nrow = motifs$n, ncol = motifs$n)
+    if (length(motifs$indices) > 0L) {
+        valid_ret <- crossprod(motifs$vectors) / motifs$positions
+        valid_ret[valid_ret > 1] <- 1
+        valid_ret[valid_ret < -1] <- -1
+        ret[motifs$indices, motifs$indices] <- valid_ret
+    }
     ret
+}
+
+.extractMotifLinks <- function(dmrs, min_similarity, motif_site_flank_size = 5) {
+    motifs <- .prepareMotifSimilarity(dmrs, motif_site_flank_size)
+    ids <- motifs$indices
+    vectors <- motifs$vectors
+    valid <- rep(TRUE, length(ids))
+    if (min_similarity <= 0) {
+        # Missing PWMs have zero similarity in the dense implementation, so they
+        # must still participate when zero similarities pass the threshold.
+        ids <- seq_len(motifs$n)
+        vectors <- matrix(0, nrow = nrow(motifs$vectors), ncol = motifs$n)
+        vectors[, motifs$indices] <- motifs$vectors
+        valid <- ids %in% motifs$indices
+    }
+    index1 <- index2 <- similarities <- list()
+    n <- length(ids)
+    if (n > 1L) {
+        block_starts <- seq.int(1L, n, by = 1024L)
+        for (col_start in block_starts) {
+            cols <- seq.int(col_start, min(col_start + 1023L, n))
+            for (row_start in block_starts[block_starts <= col_start]) {
+                rows <- seq.int(row_start, min(row_start + 1023L, n))
+                sim <- crossprod(vectors[, rows, drop = FALSE], vectors[, cols, drop = FALSE]) / motifs$positions
+                sim[sim > 1] <- 1
+                sim[sim < -1] <- -1
+                sim[!valid[rows], ] <- 0
+                sim[, !valid[cols]] <- 0
+                passing <- which(!is.na(sim) & sim >= min_similarity, arr.ind = TRUE)
+                from <- ids[rows[passing[, 1L]]]
+                to <- ids[cols[passing[, 2L]]]
+                keep <- from < to
+                if (any(keep)) {
+                    i <- length(index1) + 1L
+                    index1[[i]] <- from[keep]
+                    index2[[i]] <- to[keep]
+                    similarities[[i]] <- sim[passing[keep, , drop = FALSE]]
+                }
+            }
+        }
+    }
+    links <- data.frame(
+        index1 = as.integer(unlist(index1, use.names = FALSE)),
+        index2 = as.integer(unlist(index2, use.names = FALSE)),
+        sim = as.numeric(unlist(similarities, use.names = FALSE))
+    )
+    # Match the column-major order of which(..., arr.ind = TRUE) on the dense matrix.
+    links <- links[order(links$index2, links$index1), , drop = FALSE]
+    rownames(links) <- NULL
+    links
 }
 
 
@@ -644,15 +694,10 @@ computeDMRsInteraction <- function(
             dmrs = if (input_is_df) .convertToDataFrame(dmrs) else dmrs
         ))
     }
-    similarity_matrix <- .extractMotifsSimilarity(dmrs, motif_site_flank_size = motif_site_flank_size)
+    motif_links <- .extractMotifLinks(dmrs, min_similarity, motif_site_flank_size)
     if (!is.null(plot_dir)) {
         dir.create(plot_dir, showWarnings = FALSE, recursive = TRUE)
-        to_show <- similarity_matrix
-        diag(to_show) <- NA
-        to_show[lower.tri(to_show)] <- NA
-        to_show[to_show < min_similarity] <- NA
-        sim_melt <- reshape2::melt(to_show, na.rm = TRUE)
-        colnames(sim_melt) <- c("DMR1", "DMR2", "Similarity")
+        sim_melt <- data.frame(DMR1 = motif_links$index1, DMR2 = motif_links$index2, Similarity = motif_links$sim)
         p <- ggplot2::ggplot(sim_melt, ggplot2::aes_string(x = "DMR1", y = "DMR2", fill = "Similarity")) +
             ggplot2::geom_tile() +
             ggplot2::scale_fill_viridis_c() +
@@ -661,16 +706,13 @@ computeDMRsInteraction <- function(
             ggplot2::labs(title = "DMR Motif Similarity Heatmap", x = "DMR Index", y = "DMR Index")
         ggplot2::ggsave(filename = file.path(plot_dir, "dmr_motif_similarity_heatmap.png"), plot = p, width = 8, height = 6)
     }
-    # Threshold motif similarities to form links. Link orientation can follow
-    # DMR scores, while component membership uses undirected connectivity.
-    mask <- !is.na(similarity_matrix) & (similarity_matrix >= min_similarity)
-    # remove diagonal
-    diag(mask) <- FALSE
+    # Keep only qualifying links; direction follows scores while components use
+    # the undirected links, including vertices without any passing similarity.
     interactions_df <- data.frame()
     components_df <- data.frame()
     components <- NULL
     membership_to_component <- rep(NA_integer_, length(dmrs))
-    if ((!find_components || min_component_size > 1) && !any(mask)) {
+    if ((!find_components || min_component_size > 1) && nrow(motif_links) == 0L) {
         .log_info("No motif similarities found above the threshold.", level = 2)
         return(list(
             interactions = interactions_df,
@@ -679,43 +721,48 @@ computeDMRsInteraction <- function(
         ))
     }
     has_score <- methods::is(dmrs, "GRanges") && "score" %in% colnames(S4Vectors::mcols(dmrs))
-    if (any(mask)) {
+    if (nrow(motif_links) > 0L) {
+        rowcol_df <- as.matrix(motif_links[, c("index1", "index2")])
+        dimnames(rowcol_df) <- list(NULL, c("row", "col"))
+        sim <- motif_links$sim
         if (has_score) {
-            rowcol_df <- which(mask, arr.ind = TRUE)
+            # Equal scores retain both directions, as in the dense implementation.
+            rowcol_df <- rbind(rowcol_df, rowcol_df[, 2:1, drop = FALSE])
+            sim <- rep(sim, 2L)
             scores <- S4Vectors::mcols(dmrs)$score
             keep <- scores[rowcol_df[, 1]] >= scores[rowcol_df[, 2]]
             rowcol_df <- rowcol_df[keep, , drop = FALSE]
-            oriented_mask <- matrix(FALSE, nrow = nrow(mask), ncol = ncol(mask))
-            oriented_mask[rowcol_df] <- TRUE
-            mask <- oriented_mask
-        } else {
-            # remove lower triangle to avoid duplicate interactions
-            mask[lower.tri(mask)] <- FALSE
-            rowcol_df <- which(mask, arr.ind = TRUE)
+            sim <- sim[keep]
+            if (anyNA(rowcol_df)) {
+                stop("subscript contains NAs", call. = FALSE)
+            }
+            ord <- order(rowcol_df[, 2L], rowcol_df[, 1L])
+            rowcol_df <- rowcol_df[ord, , drop = FALSE]
+            sim <- sim[ord]
         }
-        start_dmrs <- dmrs[rowcol_df[, 1], ]
-        end_dmrs <- dmrs[rowcol_df[, 2], ]
+        # Index coordinates directly instead of duplicating all DMR metadata for
+        # every endpoint of every interaction.
+        chr <- as.character(GenomeInfoDb::seqnames(dmrs))
+        starts <- GenomicRanges::start(dmrs)
+        ends <- GenomicRanges::end(dmrs)
         interactions_df <- data.frame(
             index1 = rowcol_df[, 1],
-            chr1 = as.character(GenomeInfoDb::seqnames(start_dmrs)),
-            start1 = GenomicRanges::start(start_dmrs),
-            end1 = GenomicRanges::end(start_dmrs),
+            chr1 = chr[rowcol_df[, 1]],
+            start1 = starts[rowcol_df[, 1]],
+            end1 = ends[rowcol_df[, 1]],
             index2 = rowcol_df[, 2],
-            chr2 = as.character(GenomeInfoDb::seqnames(end_dmrs)),
-            start2 = GenomicRanges::start(end_dmrs),
-            end2 = GenomicRanges::end(end_dmrs),
-            sim = similarity_matrix[rowcol_df]
+            chr2 = chr[rowcol_df[, 2]],
+            start2 = starts[rowcol_df[, 2]],
+            end2 = ends[rowcol_df[, 2]],
+            sim = sim
         )
-        interactions_df <- interactions_df[is.finite(interactions_df$sim) & interactions_df$sim >= min_similarity, , drop = FALSE]
     }
 
     if (find_components) {
-        # Components should represent undirected interaction connectivity, even when
-        # interaction links are oriented by score
-        component_mask <- !is.na(similarity_matrix) & (similarity_matrix >= min_similarity)
-        diag(component_mask) <- FALSE
-        component_mask <- component_mask | t(component_mask)
-        g1 <- igraph::graph_from_adjacency_matrix(component_mask, mode = "undirected", diag = FALSE)
+        g1 <- igraph::make_empty_graph(n = length(dmrs), directed = FALSE)
+        if (nrow(motif_links) > 0L) {
+            g1 <- igraph::add_edges(g1, as.vector(rbind(motif_links$index1, motif_links$index2)))
+        }
         components <- igraph::components(g1)
         keep_component_ids <- which(components$csize >= min_component_size)
 
@@ -731,8 +778,9 @@ computeDMRsInteraction <- function(
                 which(components$membership == i)
             })
             # Find the average PWM for each component
+            component_pwms <- S4Vectors::mcols(dmrs)$pwm
             components_df$avg_pwm <- lapply(components_df$indices, function(idxs) {
-                pwms <- S4Vectors::mcols(dmrs)[idxs, "pwm"]
+                pwms <- component_pwms[idxs]
                 mat <- Reduce("+", pwms) / length(pwms)
                 mat / colSums(mat)
             })
