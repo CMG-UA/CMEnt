@@ -58,7 +58,7 @@ Imports:
     GenomeInfoDb,
     GenomicFeatures,
     GenomicRanges,
-    ggplot2,
+    ggplot2 (>= 4.0.0),
     ggseqlogo,
     graphics,
     grDevices,

@@ -1048,10 +1048,10 @@
         top_packed <- NULL
         if (length(top_legends) > 0) {
             top_args <- c(top_legends, list(
-                direction = "horizontal",
+                direction = "vertical",
                 column_gap = grid::unit(6, "mm"),
                 row_gap = grid::unit(6, "mm"),
-                max_width = grid::unit(0.98, "npc")
+                max_height = grid::unit(0.98, "npc")
             ))
             top_packed <- do.call(ComplexHeatmap::packLegend, top_args)
         }
@@ -1862,7 +1862,7 @@ plotDMRsCircos <- function(
 
     .log_step("Computing DMRs links...", level = 2)
     link_data <- .prepareCircosLinkData(
-        dmrs = dmrs,
+        dmrs = dmrs_for_motif_prep,
         genome = genome,
         array = array,
         beta_locs = beta_locs,
@@ -1874,6 +1874,7 @@ plotDMRsCircos <- function(
         components = components,
         interactions = interactions
     )
+    link_data <- .scopeCircosLinkData(link_data, requested_chrs, region_df)
     .log_success("DMR links data prepared", level = 2)
     if (getOption("CMEnt.make_debug_dir", FALSE) && !is.null(link_data) && nrow(link_data) > 0) {
         .log_info("Saving DMR links data to debug/circos_link_data.tsv", level = 1)
@@ -2254,10 +2255,10 @@ plotDMRsCircos <- function(
         top_packed <- NULL
         if (length(top_legends) > 0) {
             top_args <- c(top_legends, list(
-                direction = "horizontal",
+                direction = "vertical",
                 column_gap = grid::unit(6, "mm"),
                 row_gap = grid::unit(6, "mm"),
-                max_width = grid::unit(0.98, "npc")
+                max_height = grid::unit(0.98, "npc")
             ))
             top_packed <- do.call(ComplexHeatmap::packLegend, top_args)
         }

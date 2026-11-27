@@ -1,6 +1,34 @@
 CHANGES IN VERSION 1.1.1
 --------------------------
+
+SIGNIFICANT USER-VISIBLE CHANGES
+
+    o Rank top-DMR plots by score by default. Absolute delta-beta ranking
+      remains available through score_by = "delta_beta".
+
+NEW FEATURES
+
+    o Write Manhattan PDFs with one page per displayed chromosome, followed
+      by the combined overview on the final page.
+
 BUG FIXES
+
+    o Retain precomputed motif links in regional Circos views by matching
+      original DMR coordinates before clipping and renaming display sectors.
+
+    o Label the top-DMR motif list as closest matches without a similarity
+      cutoff, distinguishing it from thresholded Circos links.
+
+    o Put each top-DMR plot on a separate PDF page, use readable heatmap
+      cells for irregularly spaced genomic sites, and wrap motif descriptions
+      within their panel.
+
+    o Keep Manhattan block shading at its genomic display span and apply
+      block opacity to rectangle borders, avoiding dense overlapping bands.
+
+    o Stack the Circos beta-value and delta-beta legends to keep their
+      headings separated.
+
     o Warn and exclude sites with missing/non-finite beta values or zero
       variance from Circos sample-selection PCA, retaining them in the
       heatmap. Use the first samples up to the group limit when no complete,

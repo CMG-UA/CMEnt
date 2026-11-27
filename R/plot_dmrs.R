@@ -919,6 +919,10 @@
     beta_melted <- suppressWarnings(suppressMessages(reshape2::melt(beta_data, id.vars = site_col)))
     colnames(beta_melted) <- c("site", "Sample", "Beta")
     beta_melted$Position <- site_locs[as.character(beta_melted$site), "start"]
+    tile_bounds <- .siteTileBounds(site_locs$start, min(site_locs$start), max(site_locs$start))
+    site_index <- match(beta_melted$site, site_ids)
+    beta_melted$xmin <- tile_bounds$xmin[site_index]
+    beta_melted$xmax <- tile_bounds$xmax[site_index]
     beta_melted$is_seed <- is_seed[match(beta_melted$site, site_ids)]
     sample_order <- unique(as.character(beta_melted$Sample))
     group_ranges <- NULL
@@ -992,7 +996,10 @@
         }
     }
     heatmap_plot <- ggplot2::ggplot(beta_melted) +
-        ggplot2::geom_tile(ggplot2::aes(x = Position, y = SampleIndex, fill = Beta)) +
+        ggplot2::geom_tile(ggplot2::aes(
+            x = (xmin + xmax) / 2, width = xmax - xmin,
+            y = SampleIndex, fill = Beta
+        ), height = 1) +
         coloring +
         ggplot2::scale_y_continuous(
             breaks = if (is.null(group_ranges)) NULL else group_ranges$ymid,
@@ -1105,7 +1112,7 @@ minmaxscale <- function(x) {
     lines <- c("Motif Context", "")
     top_tbl <- motif_context$top_interactions
     if (nrow(top_tbl) > 0) {
-        lines <- c(lines, "Top motif interactions:")
+        lines <- c(lines, "Closest DMR motifs (no cutoff):")
         for (i in seq_len(min(top_n, nrow(top_tbl)))) {
             score_txt <- if ("score" %in% colnames(top_tbl) && !is.na(top_tbl$score[i])) {
                 paste0(" score=", top_tbl$score[i])
@@ -1124,7 +1131,7 @@ minmaxscale <- function(x) {
             ))
         }
     } else {
-        lines <- c(lines, "Top motif interactions:", "none")
+        lines <- c(lines, "Closest DMR motifs (no cutoff):", "none")
     }
 
     jas_tbl <- motif_context$jaspar
@@ -1147,7 +1154,9 @@ minmaxscale <- function(x) {
     } else {
         lines <- c(lines, "none")
     }
-    lines
+    unlist(lapply(lines, function(line) {
+        if (!nzchar(line)) "" else strwrap(line, width = 40, exdent = 2)
+    }), use.names = FALSE)
 }
 
 .plotMotifContext <- function(lines) {
@@ -1245,7 +1254,7 @@ minmaxscale <- function(x) {
             ggplot2::labs(
                 x = "Position Relative to site",
                 y = "Relative base weight",
-                subtitle = pwm_subtitle,
+                subtitle = if (is.null(pwm_subtitle)) NULL else paste(strwrap(pwm_subtitle, width = 50), collapse = "\n"),
                 title = paste0("Motif PWM (consensus: ", consensus_seq, ")")
             ) +
             ggplot2::scale_x_continuous(breaks = seq_len(n_positions), labels = as.character(position_labels))
@@ -1276,7 +1285,7 @@ minmaxscale <- function(x) {
 #' @param dmrs GRanges object. Output from buildDMRs.
 #' @param dmr_indices Integer vector. Which DMRs to plot. If NULL, selects top_n DMRs using `score_by`.
 #' @param top_n Integer. Number of top DMRs to plot when dmr_indices is NULL (default: 4).
-#' @param score_by Character. Which metric to use for ranking DMRs when dmr_indices is NULL. Options: "delta_beta" or "score" (default: "delta_beta").
+#' @param score_by Character. Which metric to use for ranking DMRs when dmr_indices is NULL. Options: "score" or "delta_beta" (default: "score").
 #' @param beta BetaHandler object, character path to beta file, or beta values matrix (optional). If provided, creates plots with heatmaps.
 #' @param pheno Data frame or character path to phenotype file (optional). Required when beta is provided.
 #' @param sample_group_col Character. Required column in pheno for sample grouping when `pheno` is provided.
@@ -1307,7 +1316,7 @@ minmaxscale <- function(x) {
 plotDMRs <- function(dmrs,
                      dmr_indices = NULL,
                      top_n = 4,
-                     score_by = c("delta_beta", "score"),
+                     score_by = c("score", "delta_beta"),
                      beta = NULL,
                      pheno = NULL,
                      sample_group_col = NULL,
@@ -1387,6 +1396,8 @@ plotDMRs <- function(dmrs,
 #' and the bottom panel displays a heatmap of beta values for all samples, if beta values are provided.
 #' Additionally, if motif information is available or can be extracted, a sequence logo
 #' plot is added showing the nucleotide composition and information content around site sites in the DMR.
+#' Motif context lists the closest DMR motifs within the comparison pool without
+#' a minimum-similarity cutoff. Circos links instead use thresholded similarities.
 #'
 #' @param dmrs GRanges object. Output from buildDMRs.
 #' @param dmr_index Integer. Which DMR to plot.
@@ -1528,6 +1539,8 @@ plotDMR <- function(dmrs,
     if (.Device == "null device") {
         grDevices::cairo_pdf(width = width, height = height)
     }
+
+    grid::grid.newpage()
 
     .log_info("Generating structure plot...", level = 3)
 
@@ -1873,8 +1886,7 @@ plotDMR <- function(dmrs,
 }
 
 .buildManhattanBlockRects <- function(dmr_df,
-                                     block_col = "block_id",
-                                     min_display_fraction = 0.01) {
+                                     block_col = "block_id") {
     if (!(block_col %in% colnames(dmr_df))) {
         return(data.frame())
     }
@@ -1907,36 +1919,13 @@ plotDMR <- function(dmrs,
     } else {
         x_pad <- 1
     }
-    chr_display_span <- tapply(dmr_df$position, dmr_df$chr, function(x) {
-        rng <- range(x, na.rm = TRUE)
-        max(1, diff(rng))
-    })
-
     rects <- do.call(rbind, lapply(names(by_block), function(group_id) {
         d <- by_block[[group_id]]
-        chr_value <- as.character(d$chr[1])
-        chr_span_value <- suppressWarnings(as.numeric(chr_display_span[chr_value]))
-        if (!is.finite(chr_span_value) || length(chr_span_value) != 1L) {
-            chr_span_value <- max(1, diff(range(d$position, na.rm = TRUE)))
-        }
         xmin <- min(d$position, na.rm = TRUE)
         xmax <- max(d$position, na.rm = TRUE)
         if (xmin == xmax) {
             xmin <- xmin - x_pad
             xmax <- xmax + x_pad
-        }
-        # A minimum display width keeps tiny blocks visible; this padding
-        # affects only the drawn rectangle, not its underlying membership or
-        # coordinates.
-        min_width <- max(
-            x_pad * 2,
-            chr_span_value * min_display_fraction
-        )
-        current_width <- xmax - xmin
-        if (is.finite(min_width) && current_width < min_width) {
-            midpoint <- (xmin + xmax) / 2
-            xmin <- midpoint - min_width / 2
-            xmax <- midpoint + min_width / 2
         }
         data.frame(
             block_id = d$block_id[1],
@@ -2280,7 +2269,9 @@ plotDMRBlockFormation <- function(dmrs,
 #' @param show_blocks Logical. If TRUE, draw translucent rectangles for identified blocks (default: `TRUE`).
 #' @param block_alpha Numeric. Alpha for block rectangles in `[0, 1]` (default: `0.12`).
 #' @param block_linewidth Numeric. Line width for block rectangle borders (default: `0.25`).
-#' @param output_file Character or NULL. If non-NULL, path to save the plot as a PDF (default: `NULL`).
+#' @param output_file Character or NULL. If non-NULL, path to save the plot.
+#'   PDF output contains one page per displayed chromosome in natural order,
+#'   followed by the combined overview on the final page (default: `NULL`).
 #' @param add_hover_text Logical. Whether to add plotly-compatible hover text
 #'   to points and block rectangles (default: `FALSE`).
 #' @param width Numeric. Width of the output PDF in inches (default: `12`).
@@ -2508,7 +2499,7 @@ plotDMRsManhattan <- function(dmrs,
                 mapping = rect_aes,
                 inherit.aes = FALSE,
                 fill = block_rects$fill,
-                color = block_rects$fill,
+                color = grDevices::adjustcolor(block_rects$fill, alpha.f = block_alpha),
                 linewidth = block_linewidth,
                 alpha = block_alpha,
                 show.legend = FALSE
@@ -2559,7 +2550,48 @@ plotDMRsManhattan <- function(dmrs,
         p <- p + ggplot2::geom_vline(xintercept = chrom_boundaries, color = "#DADADA", linewidth = 0.3)
     }
     if (!is.null(output_file)) {
-        ggplot2::ggsave(filename = output_file, plot = p, width = width, height = height, units = "in", dpi = 300)
+        output_plots <- p
+        if (tolower(tools::file_ext(output_file)) == "pdf") {
+            chromosome_plots <- lapply(.orderChromosomesNaturally(unique(as.character(dmr_df$chr))), function(chr) {
+                chromosome_region <- NULL
+                if (!is.null(region)) {
+                    chromosome_region <- plot_spans[plot_spans$chr == chr,
+                        c("chr", "plot_start", "plot_end"), drop = FALSE]
+                    colnames(chromosome_region) <- c("chr", "start", "end")
+                }
+                chromosome_plot <- plotDMRsManhattan(
+                    dmrs = dmrs[as.character(GenomicRanges::seqnames(dmrs)) == chr],
+                    region = chromosome_region,
+                    genome = genome,
+                    promoter_col = promoter_col,
+                    gene_body_col = gene_body_col,
+                    point_size = point_size,
+                    point_alpha = point_alpha,
+                    block_col = block_col,
+                    show_blocks = show_blocks,
+                    block_alpha = block_alpha,
+                    block_linewidth = block_linewidth,
+                    add_hover_text = add_hover_text
+                ) + ggplot2::labs(title = paste0("DMR Manhattan Plot (", chr, ")"))
+                if (is.null(region)) {
+                    chromosome_end <- plot_spans$plot_end[plot_spans$chr == chr]
+                    position_breaks <- pretty(c(1, chromosome_end))
+                    position_breaks <- position_breaks[position_breaks >= 1 & position_breaks <= chromosome_end]
+                    chromosome_plot <- suppressMessages(chromosome_plot +
+                        ggplot2::scale_x_continuous(
+                            breaks = position_breaks,
+                            labels = function(x) format(x, big.mark = ",", scientific = FALSE),
+                            limits = c(1, chromosome_end),
+                            expand = ggplot2::expansion(mult = c(0.01, 0.01))
+                        )) +
+                        ggplot2::labs(x = paste0("Genomic position on ", chr, " (bp)")) +
+                        ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 0, hjust = 0.5, vjust = 1))
+                }
+                chromosome_plot
+            })
+            output_plots <- c(chromosome_plots, list(p))
+        }
+        ggplot2::ggsave(filename = output_file, plot = output_plots, width = width, height = height, units = "in", dpi = 300)
     }
     p
 }

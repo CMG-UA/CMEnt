@@ -74,6 +74,8 @@ two panels: the top panel shows the DMR structure with seeds and extended sites,
 and the bottom panel displays a heatmap of beta values for all samples, if beta values are provided.
 Additionally, if motif information is available or can be extracted, a sequence logo
 plot is added showing the nucleotide composition and information content around site sites in the DMR.
+Motif context lists the closest DMR motifs within the comparison pool without
+a minimum-similarity cutoff. Circos links instead use thresholded similarities.
 }
 \examples{
 dmrs <- readRDS(system.file(

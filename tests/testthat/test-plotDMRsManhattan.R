@@ -1,4 +1,38 @@
 options("CMEnt.verbose" = 0)
+test_that("Manhattan PDFs contain chromosome pages in natural order followed by the overview", {
+    pdfinfo <- Sys.which("pdfinfo")
+    pdftotext <- Sys.which("pdftotext")
+    skip_if(!nzchar(pdfinfo) || !nzchar(pdftotext), "Poppler PDF tools are unavailable")
+
+    dmrs <- GenomicRanges::GRanges(
+        seqnames = c("chr10", "chr2"),
+        ranges = IRanges::IRanges(start = c(100L, 200L), width = 40L),
+        seqinfo = GenomeInfoDb::Seqinfo(seqnames = c("chr10", "chr2"),
+            seqlengths = c(1000, 2000), genome = "hg38")
+    )
+    S4Vectors::mcols(dmrs)$score <- c(0.6, 0.8)
+    output_file <- tempfile(fileext = ".pdf")
+    on.exit(unlink(output_file))
+    overview <- plotDMRsManhattan(dmrs, output_file = output_file)
+    info <- system2(pdfinfo, shQuote(output_file), stdout = TRUE)
+    expect_match(info[grepl("^Pages:", info)], "^Pages: +3$")
+    pages <- strsplit(paste(system2(pdftotext,
+        c("-raw", shQuote(output_file), "-"), stdout = TRUE), collapse = "\n"), "\f", fixed = TRUE)[[1]]
+    expect_match(pages[1], "DMR Manhattan Plot (chr2)", fixed = TRUE)
+    expect_false(grepl("chr10", pages[1], fixed = TRUE))
+    expect_match(pages[2], "DMR Manhattan Plot (chr10)", fixed = TRUE)
+    expect_false(grepl("chr2", pages[2], fixed = TRUE))
+    overview_text <- gsub("[[:space:]]", "", pages[3])
+    expect_match(overview_text, "chr2", fixed = TRUE)
+    expect_match(overview_text, "chr10", fixed = TRUE)
+    expect_s3_class(overview, "ggplot")
+    expect_equal(nrow(overview$data), 2L)
+
+    plotDMRsManhattan(dmrs, region = "chr2:150-300", output_file = output_file)
+    info <- system2(pdfinfo, shQuote(output_file), stdout = TRUE)
+    expect_match(info[grepl("^Pages:", info)], "^Pages: +2$")
+})
+
 test_that("plotDMRsManhattan returns a ggplot object", {
     skip_if_not_installed("ggplot2")
 
@@ -78,6 +112,24 @@ test_that("Manhattan block rectangles are full-height overview bands", {
     expect_true(all(is.infinite(rect_layer$ymin)))
     expect_true(all(is.infinite(rect_layer$ymax)))
     expect_true(all((rect_layer$xmax - rect_layer$xmin) > 0))
+})
+
+test_that("small Manhattan blocks do not expand across neighbouring blocks", {
+    d <- data.frame(chr = "chr1", position = c(1e6, 1e6 + 100, 2e6, 2e6 + 100, 2e8),
+        score = 0.6, block_id = c("a", "a", "b", "b", NA))
+    rects <- CMEnt:::.buildManhattanBlockRects(d)
+
+    expect_equal(rects$xmin, c(1e6, 2e6))
+    expect_equal(rects$xmax, c(1e6 + 100, 2e6 + 100))
+    expect_lt(rects$xmax[1], rects$xmin[2])
+})
+
+test_that("Manhattan block borders respect the block opacity", {
+    dmrs <- makeSyntheticPlotFixture()$dmrs
+    S4Vectors::mcols(dmrs)$block_id <- c("a", "b")
+    built <- ggplot2::ggplot_build(plotDMRsManhattan(dmrs, block_alpha = 0.2))
+    expect_equal(unname(grDevices::col2rgb(built$data[[1]]$colour, alpha = TRUE)[4, ]),
+        rep(51L, 2))
 })
 
 test_that("Manhattan plotting spans use full chromosome lengths", {

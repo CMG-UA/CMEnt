@@ -47,7 +47,9 @@ a GRanges, a string in the form \code{"chr:start-end"}, or a data.frame/list wit
 
 \item{block_linewidth}{Numeric. Line width for block rectangle borders (default: \code{0.25}).}
 
-\item{output_file}{Character or NULL. If non-NULL, path to save the plot as a PDF (default: \code{NULL}).}
+\item{output_file}{Character or NULL. If non-NULL, path to save the plot.
+PDF output contains one page per displayed chromosome in natural order,
+followed by the combined overview on the final page (default: \code{NULL}).}
 
 \item{add_hover_text}{Logical. Whether to add plotly-compatible hover text
 to points and block rectangles (default: \code{FALSE}).}

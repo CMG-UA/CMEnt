@@ -496,6 +496,51 @@ test_that("plotDMRsCircos reuses precomputed interactions without extracting mot
     expect_false(extracted$motifs)
 })
 
+test_that("regional Circos plots retain and clip precomputed interaction anchors", {
+    dmrs <- GenomicRanges::GRanges(
+        seqnames = c("chr3", "chr2", "chr1"),
+        ranges = IRanges::IRanges(start = c(100L, 5000L, 1000L), width = 500L),
+        seqinfo = GenomeInfoDb::Seqinfo(genome = "hg19")
+    )
+    S4Vectors::mcols(dmrs)$score <- c(0.9, 0.4, 0.7)
+    S4Vectors::mcols(dmrs)$delta_beta <- c(0.3, -0.2, 0.4)
+    interactions <- data.frame(
+        index1 = 3L, chr1 = "chr1", start1 = 1000L, end1 = 1499L,
+        index2 = 2L, chr2 = "chr2", start2 = 5000L, end2 = 5499L,
+        sim = 0.95, component_id = 1L
+    )
+    components <- data.frame(component_id = 1L, size = 2L)
+    drawn <- list()
+    local_mocked_bindings(
+        .getCytobandData = function(...) data.frame(
+            V1 = c("chr1", "chr2", "chr3"), V2 = 1L, V3 = 1e6L,
+            V4 = "p", V5 = "gneg"
+        ),
+        extractDMRMotifs = function(...) stop("Precomputed motifs must be reused"),
+        .package = "CMEnt"
+    )
+    local_mocked_bindings(
+        circos.link = function(...) drawn[[length(drawn) + 1L]] <<- list(...),
+        .package = "circlize"
+    )
+    output_file <- tempfile(fileext = ".pdf")
+    on.exit(unlink(output_file), add = TRUE)
+    plotDMRsCircos(dmrs,
+        region = c("chr1:1200-1400", "chr2:5100-5300"),
+        interactions = interactions, components = components,
+        query_components_with_jaspar = FALSE, degenerate_resolution = 1,
+        output_file = output_file)
+
+    expect_length(drawn, 1L)
+    if (length(drawn) == 1L) {
+        expect_identical(drawn[[1]]$sector.index1, "chr1:1200-1400")
+        expect_identical(drawn[[1]]$sector.index2, "chr2:5100-5300")
+        expect_equal(drawn[[1]]$point1, c(1200, 1400))
+        expect_equal(drawn[[1]]$point2, c(5100, 5300))
+        expect_equal(drawn[[1]]$directional, 1)
+    }
+})
+
 test_that(".selectCircosRegions respects region caps and block priority", {
     dmrs <- GenomicRanges::GRanges(
         seqnames = c("chr1", "chr1", "chr1", "chr2", "chr2", "chr3"),

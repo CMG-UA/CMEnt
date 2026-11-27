@@ -58,6 +58,30 @@ test_that("plotDMRs returns one plot per requested DMR", {
     expect_true(all(vapply(p, inherits, logical(1), what = "gtable")))
 })
 
+test_that("DMR PDF output puts each region on its own page", {
+    pdfinfo <- Sys.which("pdfinfo")
+    skip_if(!nzchar(pdfinfo), "Poppler pdfinfo is unavailable")
+
+    for (use_plotDMRs in c(TRUE, FALSE)) {
+        output_file <- tempfile(fileext = ".pdf")
+        if (use_plotDMRs) {
+            plotDMRs(plot_fixture$dmrs, dmr_indices = 1:2,
+                plot_motif = FALSE, beta_locs = plot_fixture$locs,
+                output_file = output_file)
+        } else {
+            grDevices::cairo_pdf(output_file)
+            for (i in 1:2) {
+                plotDMR(plot_fixture$dmrs, i,
+                    plot_motif = FALSE, beta_locs = plot_fixture$locs)
+            }
+            grDevices::dev.off()
+        }
+        info <- system2(pdfinfo, shQuote(output_file), stdout = TRUE)
+        expect_match(info[grepl("^Pages:", info)], "^Pages: +2$")
+        unlink(output_file)
+    }
+})
+
 test_that("plotDMRs uses top_n when dmr_indices is NULL", {
     skip_if_not_installed("ggplot2")
 
@@ -73,6 +97,22 @@ test_that("plotDMRs uses top_n when dmr_indices is NULL", {
 
     expect_length(p, 1L)
     expect_true(inherits(p[[1]], "gtable"))
+})
+
+test_that("plotDMRs ranks by score by default and honors explicit ranking choices", {
+    dmrs <- plot_fixture$dmrs
+    S4Vectors::mcols(dmrs)$score <- c(0.9, 0.35)
+    S4Vectors::mcols(dmrs)$delta_beta <- c(0.1, -0.8)
+    local_mocked_bindings(
+        plotDMR = function(dmrs, dmr_index, ...) dmr_index,
+        .package = "CMEnt"
+    )
+    grDevices::pdf(file = NULL)
+    on.exit(grDevices::dev.off(), add = TRUE)
+
+    expect_identical(plotDMRs(dmrs, top_n = 2), list(1L, 2L))
+    expect_identical(plotDMRs(dmrs, top_n = 2, score_by = "delta_beta"), list(2L, 1L))
+    expect_identical(plotDMRs(dmrs, dmr_indices = 2:1), list(2L, 1L))
 })
 
 test_that("plotDMR works without a title", {
@@ -404,4 +444,37 @@ test_that(".plotBetaHeatmap omits missing tiles and prioritizes covered seed sam
     expect_false(any(!is.finite(p$data$Beta)))
     expect_setequal(as.character(unique(p$data$Sample)), c("A1", "A2", "B1", "B2"))
     expect_s3_class(p$theme$panel.grid.major.x, "element_blank")
+})
+
+test_that("beta heatmap cells fill irregular genomic intervals without filling missing values", {
+    locs <- data.frame(chr = "chr1", start = c(100L, 101L, 300L),
+        row.names = c("cgA", "cgB", "cgC"))
+    beta <- matrix(c(0.1, NA, 0.3, 0.8, 0.9, 1), nrow = 3,
+        dimnames = list(rownames(locs), c("A", "B")))
+    p <- CMEnt:::.plotBetaHeatmap(data.frame(seeds = "cgA,cgC"), beta, locs)
+    cells <- ggplot2::ggplot_build(p)$data[[1]]
+
+    expect_equal(nrow(cells), 5L)
+    b_cells <- cells[cells$ymin == 1.5, ]
+    b_cells <- b_cells[order(b_cells$xmin), ]
+    expect_equal(b_cells$xmin, c(100, 100.5, 200.5))
+    expect_equal(b_cells$xmax, c(100.5, 200.5, 300))
+    a_cells <- cells[cells$ymin == 0.5, ]
+    expect_false(any(a_cells$xmin < 150 & a_cells$xmax > 150))
+})
+
+test_that("motif context wraps long interaction and JASPAR descriptions", {
+    context <- list(
+        top_interactions = data.frame(dmr_index = 65266L, chr = "chr6",
+            start = 162764013L, end = 162771598L, sim = 0.987654,
+            score = 0.612345678901234),
+        jaspar = data.frame(jaspar_names = "LONG_TRANSCRIPTION_FACTOR_NAME,SP1",
+            jaspar_corr = "0.987654321,0.95")
+    )
+    lines <- CMEnt:::.buildMotifContextLines(context)
+    expect_true("Closest DMR motifs (no cutoff):" %in% lines)
+    expect_lte(max(nchar(lines)), 40L)
+    expect_match(paste(lines, collapse = " "), "162,764,013-162,771,598", fixed = TRUE)
+    expect_match(paste(lines, collapse = " "), "score=0.612345678901234", fixed = TRUE)
+    expect_true(any(!nzchar(lines)))
 })
