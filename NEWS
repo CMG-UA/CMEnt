@@ -23,6 +23,8 @@ BUG FIXES
 
     o Removed naming collision in tabix reader, that dropped ID, Name, SCORE and other BED field names.
 
+    o Accelerated Stouffer's p-value estimation
+
 
 CHANGES IN VERSION 0.99.14
 --------------------------

@@ -116,6 +116,67 @@ test_that("buildDMRs adds Stouffer meta p-values and FDR q-values", {
     expect_equal(dmr_stats$qval[[1L]], expected_pval)
 })
 
+test_that("DMR seed p-values preserve seed order, duplicates and missing values", {
+    seed_pvals <- c(cgB = 0.1, cgA = 0.01, cgNA = NA_real_, cgInf = Inf, cgA = 0.8)
+    seed_lists <- c(
+        repeated = " cgB, cgA,cgB, ,",
+        empty = "",
+        single = "cgA",
+        missing = "unknown,cgNA,cgInf",
+        mixed = "cgNA,unknown,cgA"
+    )
+    expected <- c(
+        repeated = stats::pnorm(
+            sum(stats::qnorm(c(0.1, 0.01, 0.1), lower.tail = FALSE)) / sqrt(3),
+            lower.tail = FALSE
+        ),
+        empty = NA_real_,
+        single = 0.01,
+        missing = NA_real_,
+        mixed = 0.01
+    )
+
+    actual <- CMEnt:::.combineDMRSeedPvalues(seed_lists, seed_pvals)
+    expect_identical(actual, expected)
+    expect_identical(stats::p.adjust(actual, method = "BH"), stats::p.adjust(expected, method = "BH"))
+
+    names(expected) <- unname(seed_lists)
+    expect_identical(CMEnt:::.combineDMRSeedPvalues(unname(seed_lists), seed_pvals), expected)
+    expect_identical(
+        CMEnt:::.combineDMRSeedPvalues(as.list(unname(seed_lists)), seed_pvals),
+        unname(expected)
+    )
+})
+
+test_that("DMR seed p-values retain boundary p-values and empty inputs", {
+    seed_pvals <- c(zero = 0, one = 1)
+    seed_lists <- c("zero", "zero,one", "one", NA_character_, "")
+    expected <- c(
+        0,
+        stats::pnorm(
+            sum(stats::qnorm(c(.Machine$double.xmin, 1 - .Machine$double.eps), lower.tail = FALSE)) / sqrt(2),
+            lower.tail = FALSE
+        ),
+        1,
+        NA_real_,
+        NA_real_
+    )
+    names(expected) <- seed_lists
+
+    expect_identical(CMEnt:::.combineDMRSeedPvalues(seed_lists, seed_pvals), expected)
+    expect_identical(
+        CMEnt:::.combineDMRSeedPvalues(character(), seed_pvals),
+        stats::setNames(numeric(), character())
+    )
+    expect_identical(CMEnt:::.combineDMRSeedPvalues(list(), seed_pvals), numeric())
+    expect_identical(CMEnt:::.combineDMRSeedPvalues(seed_lists, NULL), rep(NA_real_, length(seed_lists)))
+    expect_identical(
+        CMEnt:::.combineDMRSeedPvalues(c("", NA_character_), seed_pvals),
+        stats::setNames(c(NA_real_, NA_real_), c("", NA_character_))
+    )
+    expect_identical(CMEnt:::.combineDMRSeedPvalues("zero", numeric()), c(zero = NA_real_))
+})
+
 test_that("DMR beta aggregation changes with aggfun while preserving effect direction", {
     beta_stats <- makeSyntheticDMRBetaStats()
 

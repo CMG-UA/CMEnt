@@ -2615,9 +2615,21 @@
     if (is.null(seed_pvals)) {
         return(rep(NA_real_, length(seed_lists)))
     }
-    vapply(seed_lists, function(seeds) {
-        .stoufferPvalue(seed_pvals[.splitCsvValues(seeds)])
+    seed_ids <- lapply(seed_lists, .splitCsvValues)
+    seed_counts <- lengths(seed_ids)
+    # Match once across all regions instead of rebuilding a large name lookup per DMR.
+    seed_values <- seed_pvals[match(unlist(seed_ids, use.names = FALSE), names(seed_pvals))]
+    seed_offsets <- c(0, cumsum(seed_counts))
+    pvals <- vapply(seq_along(seed_lists), function(i) {
+        .stoufferPvalue(seed_values[seed_offsets[[i]] + seq_len(seed_counts[[i]])])
     }, numeric(1))
+    # Preserve vapply's automatic names for unnamed character inputs.
+    names(pvals) <- if (is.character(seed_lists) && is.null(names(seed_lists))) {
+        seed_lists
+    } else {
+        names(seed_lists)
+    }
+    pvals
 }
 
 #' @keywords internal
