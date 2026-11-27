@@ -2577,10 +2577,17 @@ plotAutoDMRsCircos <- function(dmrs,
             group_samples <- rownames(pheno)[groups == group]
             if (length(group_samples) > max_num_samples_per_group) {
                 group_beta <- t(beta_data[, group_samples, drop = FALSE])
-                non_zero_cols <- apply(group_beta, 2, function(v) stats::var(v, na.rm = TRUE) != 0)
+                # PCA needs complete, finite sites; retain original values for the heatmap.
+                non_zero_cols <- apply(group_beta, 2, function(v) {
+                    all(is.finite(v)) && isTRUE(stats::var(v) > 0)
+                })
                 if (!any(non_zero_cols)) {
                     warning(
-                        "All sites have zero variance within sample group '", group,
+                        if (any(!is.finite(group_beta))) {
+                            "No sites have complete beta values with non-zero variance within sample group '"
+                        } else {
+                            "All sites have zero variance within sample group '"
+                        }, group,
                         "'. Skipping PCA and using the first ", max_num_samples_per_group,
                         " samples for the Circos heatmap.", call. = FALSE
                     )
@@ -2588,7 +2595,12 @@ plotAutoDMRsCircos <- function(dmrs,
                 } else {
                     if (any(!non_zero_cols)) {
                         warning(
-                            "Excluding ", sum(!non_zero_cols), " zero-variance sites from PCA for sample group '",
+                            "Excluding ", sum(!non_zero_cols),
+                            if (any(!is.finite(group_beta))) {
+                                " sites with missing/non-finite beta values or zero variance from PCA for sample group '"
+                            } else {
+                                " zero-variance sites from PCA for sample group '"
+                            },
                             group, "'. These sites remain in the Circos heatmap.", call. = FALSE
                         )
                     }
