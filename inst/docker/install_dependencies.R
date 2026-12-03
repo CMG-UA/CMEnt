@@ -10,7 +10,8 @@
             )
             CMEnt:::.buildDMRsDependencyReqs(
                 beta = args$beta, array = array, genome = genome,
-                annotate_with_genes = args$annotate_with_genes,
+                annotate_with_genes = if (isTRUE(args$correlation_only)) FALSE else args$annotate_with_genes,
+                extract_motifs = !isTRUE(args$correlation_only),
                 bed_provided = args$bed_provided
             )
         },

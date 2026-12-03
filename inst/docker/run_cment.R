@@ -22,7 +22,13 @@ if (!requireNamespace("CMEnt", quietly = TRUE)) {
         ),
         optparse::make_option(
             "--seeds_file",
-            help = "The seeds tsv file, with row names the seeds."
+            help = "The seeds tsv file, with row names the seeds. Omit in correlation-only mode."
+        ),
+        optparse::make_option(
+            "--correlation_only",
+            action = "store_true",
+            default = FALSE,
+            help = "Generate adjacent-site correlation statistics for one group, without seeds or differential methylation."
         ),
         optparse::make_option(
             "--samplesheet",
@@ -305,7 +311,26 @@ buildDMRsCLI <- function(args) {
     old_setting <- options("CMEnt.verbose" = args$verbose)
     on.exit(options(old_setting), add = TRUE)
     .requireCLIOptions(args, "sample_group_col")
-    pheno <- CMEnt:::.processSamplesheet(args)$samplesheet
+    if (isTRUE(args$correlation_only)) {
+        pheno <- CMEnt:::.readSamplesheet(
+            samplesheet_file = args$samplesheet,
+            samplesheet_file_sep = if (endsWith(args$samplesheet, ".csv")) "," else "\t",
+            sample_group_col = NULL,
+            sample_group_case = NULL,
+            sample_group_control = NULL,
+            target_col = args$target_col
+        )
+        if (!args$target_col %in% colnames(pheno)) {
+            stop("Target column ", args$target_col, " not found in samplesheet.", call. = FALSE)
+        }
+        sample_ids <- as.character(pheno[[args$target_col]])
+        if (anyNA(sample_ids) || any(!nzchar(sample_ids)) || anyDuplicated(sample_ids)) {
+            stop("Samplesheet target column must contain unique, non-missing sample IDs.", call. = FALSE)
+        }
+        rownames(pheno) <- sample_ids
+    } else {
+        pheno <- CMEnt:::.processSamplesheet(args)$samplesheet
+    }
     array <- args$array
     covariates <- args$covariates
     if (!is.null(covariates)) {
@@ -347,6 +372,9 @@ buildDMRsCLI <- function(args) {
         bed_start_col = args$bed_start_col,
         entanglement = args$entanglement
     )
+    if (isTRUE(args$correlation_only)) {
+        input_args$correlation_only <- TRUE
+    }
 
     CMEnt:::.log_info(
         "Input arguments (without the phenotype): \n\t",
@@ -624,7 +652,7 @@ launchCMEntViewerCLI <- function(args) {
 
     required_options <- switch(
         invocation$command,
-        buildDMRs = c("beta", "seeds_file", "samplesheet", "sample_group_col"),
+        buildDMRs = c("beta", if (!isTRUE(parsed_args$correlation_only)) "seeds_file", "samplesheet", "sample_group_col"),
         findDMPsArray = c("beta", "samplesheet", "sample_group_col", "array", "genome", "output_file"),
         findDMPsBSSeq = c("bsseq", "samplesheet", "sample_group_col", "output_file"),
         launchCMEntViewer = "output_prefix"

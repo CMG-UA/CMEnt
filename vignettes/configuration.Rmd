@@ -61,7 +61,7 @@ loadExampleInputDataChr5And11("beta")
 
 ### `seeds`
 **Type:** Character or data.frame  
-**Required:** Yes  
+**Required:** For DMR analysis; omit in correlation-only mode<br>
 **Description:** site sites to use as seeds for DMR detection. Can be:
 
 - Path to a file with line separated site IDs
@@ -79,6 +79,65 @@ loadExampleInputDataChr5And11("beta")
 loadExampleInputDataChr5And11("dmps")
 seeds <- dmps
 ```
+
+### `correlation_only`
+
+**Type:** Logical<br>
+**Default:** `FALSE`<br>
+**Description:** Set to `TRUE` to generate correlation statistics for a single
+tissue or cell-type cohort, using the same M-value transformation, covariate
+adjustment and correlation tests as case-control DMR analysis. The selected
+group must contain at least three samples. Seeds and case/control labels are
+not required; `seeds` must be omitted or `NULL`.
+
+```{r correlation_only_example, eval=FALSE}
+correlations <- buildDMRs(
+    beta = control_beta,
+    pheno = control_pheno,
+    sample_group_col = "Tissue",
+    array = "EPIC",
+    covariates = c("age", "sex"),
+    correlation_only = TRUE,
+    testing_mode = "auto",
+    max_lookup_dist = 10000,
+    output_prefix = "references/whole_blood",
+    njobs = 8
+)
+```
+
+Each row describes two consecutive measured sites on the same chromosome,
+with their IDs and coordinates, distance, group, Pearson correlation, sample
+count (`n`), degrees of freedom (`df`), correlation `pval`, connectivity decision
+and failure reason, and resolved testing mode and empirical strategy. Failed
+pairs are retained. Pairs beyond `max_lookup_dist` have missing statistics;
+chromosome ends do not generate pairs. Constant-site coefficients are `NA`,
+while connectivity follows the existing weak/strong entanglement policy.
+Missing values retain CMEnt's existing transformation behavior; `n` counts
+observations after that transformation.
+
+With an output prefix, CMEnt saves `.correlations.tsv.gz` and `.meta.rds` files.
+The metadata records the selected samples, group column, covariates, genome,
+array and requested testing settings. Correlation p-values do not measure
+differential methylation. Delta-beta shortcuts, gap bridging, region expansion,
+DMR scoring, annotation and motif extraction are skipped.
+
+The CLI accepts the same mode without `--seeds_file` or case/control group options:
+
+```{bash, eval=FALSE}
+Rscript inst/docker/run_cment.R buildDMRs \
+    --correlation_only \
+    --beta control_beta.tsv.gz \
+    --samplesheet control_samples.tsv \
+    --sample_group_col Tissue \
+    --array EPIC \
+    --covariates age,sex \
+    --output_prefix references/whole_blood \
+    --njobs 8
+```
+
+Generate different tissues or cell types separately. This mode produces cohort
+correlation statistics; reference-based patient comparisons and aggregation
+across tissues are separate analyses.
 
 ### `pheno`
 **Type:** Data.frame  

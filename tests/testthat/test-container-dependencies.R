@@ -68,6 +68,18 @@ test_that("viewer container setup uses the saved analysis genome", {
     ), c("BSgenome.Mmusculus.UCSC.mm39", "JASPAR2024"))
 })
 
+test_that("correlation-only container setup skips DMR postprocessing dependencies", {
+    setup <- .loadContainerSetup()
+    args <- list(
+        beta = "beta.tsv", array = "EPICv2", genome = NULL,
+        correlation_only = TRUE, annotate_with_genes = TRUE, bed_provided = FALSE
+    )
+    expect_equal(setup$.containerDependencyPackages("buildDMRs", args),
+                 "IlluminaHumanMethylationEPICv2anno.20a1.hg38")
+    args$bed_provided <- TRUE
+    expect_length(setup$.containerDependencyPackages("buildDMRs", args), 0L)
+})
+
 test_that("container installation only installs missing selected packages", {
     skip_if_not_installed("BiocManager")
     setup <- .loadContainerSetup()

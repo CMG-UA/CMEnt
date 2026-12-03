@@ -935,7 +935,8 @@
     checked_pairs = NULL,
     use_numeric_row_index = TRUE,
     beta_row_ids = NULL,
-    beta_row_ids_offset = 0L
+    beta_row_ids_offset = 0L,
+    return_statistics = FALSE
 ) {
     # Pair i refers to the edge from site i to i + 1, so a contiguous pair chunk
     # needs one extra site. Bridge rechecks instead supply explicit pairs.
@@ -997,7 +998,8 @@
         empirical_strategy_per_group = empirical_strategy_per_group,
         ntries = ntries,
         mid_p = mid_p,
-        check_non_overlapping = !is.null(checked_pairs)
+        check_non_overlapping = !is.null(checked_pairs),
+        return_statistics = return_statistics
     )
     rm(chunk_beta)
     .log_success("Connectivity tested.", level = 3)
@@ -1052,8 +1054,12 @@
     recheck = NULL,
     splits = NULL,
     memory_njobs = njobs,
-    verbose = 1
+    verbose = 1,
+    return_statistics = FALSE
 ) {
+    if (return_statistics && (ugap > 0L || dgap > 0L)) {
+        stop("Correlation statistics require unbridged adjacent-site pairs.", call. = FALSE)
+    }
     if (is.null(covariate_models)) {
         covariate_models <- .prepareGroupCovariateModels(pheno, group_inds, covariates)
     }
@@ -1083,6 +1089,11 @@
         }
         if (.forceConnectDeltaBetaEnabled(ext_site_delta_beta)) {
             ret$delta_beta <- rep(NA_real_, n_sites)
+        }
+        if (return_statistics) {
+            ret$correlation <- rep(NA_real_, n_sites)
+            ret$n <- rep(NA_integer_, n_sites)
+            ret$df <- rep(NA_integer_, n_sites)
         }
         return(
             list(
@@ -1131,6 +1142,11 @@
         }
         if (.forceConnectDeltaBetaEnabled(ext_site_delta_beta)) {
             ret$delta_beta <- rep(NA_real_, nrows)
+        }
+        if (return_statistics) {
+            ret$correlation <- rep(NA_real_, nrows)
+            ret$n <- rep(NA_integer_, nrows)
+            ret$df <- rep(NA_integer_, nrows)
         }
         ret
     }
@@ -1518,7 +1534,8 @@
             checked_pairs = checked_pairs_local,
             use_numeric_row_index = worker_use_numeric_row_index,
             beta_row_ids = worker_beta_row_ids,
-            beta_row_ids_offset = worker_beta_row_ids_offset
+            beta_row_ids_offset = worker_beta_row_ids_offset,
+            return_statistics = return_statistics
         )
     }
     # Work with local vectors to avoid repeated data.frame copy-on-modify in the hot loop.
@@ -1531,6 +1548,10 @@
         "failing_groups" else NULL
     connectivity_state$fail_vec <- if (!is.null(fail_col)) connectivity_array[[fail_col]] else NULL
     connectivity_state$delta_vec <- if ("delta_beta" %in% names(connectivity_array)) connectivity_array$delta_beta else NULL
+
+    if (return_statistics) {
+        connectivity_state$statistics <- connectivity_array[, c("correlation", "n", "df"), drop = FALSE]
+    }
 
     connectivity_state$bridge_mask <- rep(FALSE, n_sites)
     connectivity_state$recheck <- integer(0)
@@ -1568,6 +1589,11 @@
             connectivity_state$connected_vec[idx] <- x$connected
             connectivity_state$pval_vec[idx] <- x$pval
             connectivity_state$reason_vec[idx] <- x$reason
+            if (return_statistics) {
+                for (column in c("correlation", "n", "df")) {
+                    connectivity_state$statistics[[column]][idx] <- x[[column]]
+                }
+            }
             if (!is.null(fail_col) && fail_col %in% names(x)) {
                 fail_vec <- connectivity_state$fail_vec
                 fail_vec[idx] <- x[[fail_col]]
@@ -1655,6 +1681,7 @@
             use_numeric_row_index = use_numeric_row_index,
             beta_row_ids = beta_row_ids,
             beta_row_ids_offset = 0L,
+            return_statistics = return_statistics,
             BPPARAM = .makeBiocParallelParam(
                 njobs,
                 n_tasks = length(batch_splits)
@@ -1715,6 +1742,11 @@
     connectivity_array$connected <- connected_vec
     connectivity_array$pval <- pval_vec
     connectivity_array$reason <- reason_vec
+    if (return_statistics) {
+        for (column in c("correlation", "n", "df")) {
+            connectivity_array[[column]] <- connectivity_state$statistics[[column]]
+        }
+    }
     if (!is.null(fail_col)) {
         connectivity_array[[fail_col]] <- fail_vec
     }
@@ -2069,7 +2101,11 @@
                                    entanglement = "weak",
                                    aggfun = mean,
                                    ntries = 0, mid_p = FALSE,
-                                   check_non_overlapping = FALSE) {
+                                   check_non_overlapping = FALSE,
+                                   return_statistics = FALSE) {
+    if (return_statistics && length(group_inds) != 1L) {
+        stop("Correlation statistics require exactly one sample group.", call. = FALSE)
+    }
     if (is.null(n_sites)) {
         n_sites <- nrow(sites_beta)
     } else {
@@ -2092,6 +2128,11 @@
             ret$first_failing_group <- character(0)
         } else {
             ret$failing_groups <- character(0)
+        }
+        if (return_statistics) {
+            ret$correlation <- numeric(0)
+            ret$n <- integer(0)
+            ret$df <- integer(0)
         }
         return(ret)
     }
@@ -2131,6 +2172,11 @@
     pvals <- rep(NA_real_, n_pairs)
     reasons <- rep("", n_pairs)
     failing_groups <- rep("", n_pairs)
+    if (return_statistics) {
+        correlations <- rep(NA_real_, n_pairs)
+        sample_counts <- rep(NA_integer_, n_pairs)
+        degrees_of_freedom <- rep(NA_integer_, n_pairs)
+    }
 
     # Check distance condition if provided (vectorized)
     if (!is.null(max_lookup_dist) && !is.null(site_starts)) {
@@ -2235,6 +2281,14 @@
             !is.null(covariate_model) && !isTRUE(covariate_model$is_singular)) {
             # Prepared designs have aliased columns removed and include an intercept.
             dfs <- n_valid - ncol(covariate_model$covariate_matrix) - 1L
+        }
+
+        if (return_statistics) {
+            # Keep the measured Pearson coefficient, including undefined values
+            # for constant sites, before connectivity-specific conventions.
+            correlations[corr_mask] <- ifelse(is.finite(cors), cors, NA_real_)
+            sample_counts[corr_mask] <- n_valid
+            degrees_of_freedom[corr_mask] <- dfs
         }
 
         low_df <- (dfs < 1) & g_mask
@@ -2434,6 +2488,11 @@
         ret[, "first_failing_group"] <- failing_groups
     } else {
         ret[, "failing_groups"] <- failing_groups
+    }
+    if (return_statistics) {
+        ret$correlation <- correlations
+        ret$n <- sample_counts
+        ret$df <- degrees_of_freedom
     }
     if (exists("delta_betas", inherits = FALSE)) {
         ret[["delta_beta"]] <- delta_betas
@@ -3664,6 +3723,61 @@
 
 #' @keywords internal
 #' @noRd
+.correlationStatisticsChromosomeTask <- function(
+    task, beta_handler, pheno, group_inds,
+    testing_mode_per_group, empirical_strategy_per_group,
+    col_names, covariates, covariate_models,
+    max_pval, max_lookup_dist, entanglement, ntries, mid_p,
+    njobs, memory_njobs, verbose
+) {
+    .log_step("Processing chromosome ", task$chr, "...", level = 1)
+    row_ids <- if (is.null(task$row_ids)) seq.int(task$row_start, task$row_end) else task$row_ids
+    chr_handler <- beta_handler$subset(row_names = row_ids, col_names = col_names)
+    locs <- chr_handler$getBetaLocs()
+    site_ids <- chr_handler$getBetaRowNames()
+    result <- .buildCASinglePass(
+        beta_handler = chr_handler,
+        beta_locs = locs,
+        pheno = pheno,
+        group_inds = group_inds,
+        testing_mode_per_group = testing_mode_per_group,
+        empirical_strategy_per_group = empirical_strategy_per_group,
+        col_names = col_names,
+        covariates = covariates,
+        covariate_models = covariate_models,
+        max_pval = max_pval,
+        max_lookup_dist = max_lookup_dist,
+        entanglement = entanglement,
+        ntries = ntries,
+        mid_p = mid_p,
+        njobs = njobs,
+        memory_njobs = memory_njobs,
+        verbose = verbose,
+        return_statistics = TRUE
+    )
+    # The outgoing-edge sentinel at the chromosome end is not a measured pair.
+    left <- seq_len(max(0L, nrow(locs) - 1L))
+    right <- left + 1L
+    statistics <- result$connectivity_array[left, c("correlation", "n", "df", "pval", "connected", "reason"), drop = FALSE]
+    data.frame(
+        chr = rep(task$chr, length(left)),
+        site1 = site_ids[left],
+        start1 = as.numeric(locs$start[left]),
+        site2 = site_ids[right],
+        start2 = as.numeric(locs$start[right]),
+        distance = as.numeric(locs$start[right]) - as.numeric(locs$start[left]),
+        group = rep(names(group_inds), length(left)),
+        statistics,
+        testing_mode = rep(unname(result$testing_mode_per_group), length(left)),
+        empirical_strategy = rep(unname(result$empirical_strategy_per_group), length(left)),
+        row.names = NULL,
+        check.names = FALSE
+    )
+}
+
+
+#' @keywords internal
+#' @noRd
 .buildDMRsChromosomeTask <- function(
     task,
     beta_handler,
@@ -3794,6 +3908,7 @@
 #'  in a format like the one produced by dmpFinder. If a `pval`, `P.Value`, `p.value`,
 #'  or `p_value` column is present, DMR-level `pval` is computed from final
 #'  supporting seed p-values using Stouffer's method and `qval` is FDR-corrected globally.
+#'  Required for DMR analysis; must be `NULL` when `correlation_only = TRUE`.
 #' @param pheno Character. Path to the phenotype TSV file or the phenotype dataframe,
 #'  containing sample information including group labels and optionally covariates.
 #' @param seeds_id_col Character. Column name or index for Seed identifiers in the seeds TSV file.
@@ -3861,9 +3976,47 @@
 #' @param verbose Numeric. Level of verbosity for logging messages, from 0 (not verbose) to 5 (very very verbose).
 #'  Default is retrieved from option "CMEnt.verbose".
 #' @param .load_debug Logical. If TRUE, enables debug mode for loading beta files. Default is FALSE.
+#' @param correlation_only Logical. If `TRUE`, generate correlation statistics for
+#'   all adjacent measured sites within each chromosome, without differential
+#'   methylation or DMR construction. Requires exactly one selected sample group
+#'   with at least three samples and `seeds = NULL`. Default is `FALSE`.
 #'
-#' @return GRanges object of identified DMRs with metadata including DMR-level
-#'  `pval` and FDR-adjusted `qval` when seed p-value aggregation is enabled.
+#' @return Normally, a GRanges object of identified DMRs with metadata including
+#'  DMR-level `pval` and FDR-adjusted `qval` when seed p-value aggregation is enabled.
+#'  With `correlation_only = TRUE`, invisibly returns a data frame of adjacent-site
+#'  correlation statistics, as described below.
+#'
+#' @section Correlation-only statistics:
+#' Set `correlation_only = TRUE` to characterize one tissue or cell-type cohort
+#' using the same M-value transformation, within-group covariate adjustment,
+#' automatic test selection, correlation tests, chunking and chromosome/worker
+#' parallelism as DMR analysis. No DMP seeds or case/control labels are needed.
+#' `ignored_sample_groups` can exclude named groups before the single-group check;
+#' the special case/control aliases are not used in this mode.
+#'
+#' The returned table contains `chr`, `site1`, `start1`, `site2`, `start2`,
+#' `distance`, `group`, `correlation` (Pearson coefficient on transformed,
+#' optionally adjusted values), `n` (observations used by the shared correlation
+#' calculation), `df`, `pval`, `connected`, `reason`, `testing_mode` and
+#' `empirical_strategy`. Parametric `df` accounts for the fitted covariate rank;
+#' empirical tests do not use a t-distribution. Missing beta values follow the
+#' existing transformation, which replaces missing transformed values by zero.
+#' Constant-site coefficients are reported as `NA`; connectivity decisions and
+#' p-values retain the selected entanglement policy, including the strong-mode
+#' constant-site convention. P-values test correlation, not differential methylation.
+#'
+#' Both passing and failing pairs are retained. Pairs beyond `max_lookup_dist`
+#' have missing correlation statistics and an explanatory `reason`. Chromosome
+#' boundaries never form pairs; chromosomes with a single site contribute no rows.
+#' Delta-beta shortcuts, seed p-value aggregation, gap bridging, region expansion,
+#' DMR scoring, gene annotation and motif extraction are not run. Their DMR-specific
+#' settings have no effect on the generated statistics.
+#'
+#' When `output_prefix` is supplied, the table is written to
+#' `<output_prefix>.correlations.tsv.gz` and cohort metadata and requested test
+#' settings to `<output_prefix>.meta.rds`. DMR and viewer beta files are not written.
+#' These statistics characterize the supplied cohort; loading external references,
+#' comparing cohorts and combining tissues are separate analyses.
 #'
 #' @examples
 #' beta <- matrix(
@@ -3889,7 +4042,7 @@
 #' @export
 buildDMRs <- function(
     beta,
-    seeds,
+    seeds = NULL,
     pheno,
     seeds_id_col = NULL,
     sample_group_col = NULL,
@@ -3923,8 +4076,22 @@ buildDMRs <- function(
     bed_chrom_col = "chrom",
     bed_start_col = "start",
     verbose = getOption("CMEnt.verbose", 1),
-    .load_debug = FALSE
+    .load_debug = FALSE,
+    correlation_only = FALSE
 ) {
+    if (!is.logical(correlation_only) || length(correlation_only) != 1L || is.na(correlation_only)) {
+        stop("correlation_only must be TRUE or FALSE.", call. = FALSE)
+    }
+    if (correlation_only) {
+        if (!is.null(seeds)) {
+            stop("seeds must be NULL in correlation-only mode; all measured sites are used.", call. = FALSE)
+        }
+        casecontrol_col <- NULL
+        ext_site_delta_beta <- NA_real_
+        annotate_with_genes <- FALSE
+        score_dmrs <- FALSE
+        extract_motifs <- FALSE
+    }
     # Pipeline roadmap: normalize inputs and sample roles, match seeds to beta
     # rows, dispatch chromosome tasks, then combine and export final regions.
     .emptyOutputs <- function(prefix_base) {
@@ -4041,18 +4208,18 @@ buildDMRs <- function(
         withr::defer(wait())
     }
 
-    .log_step("Preparing DMR input...")
-    .log_step("Reading seeds and phenotype files...", level = 3)
+    .log_step(if (correlation_only) "Preparing correlation input..." else "Preparing DMR input...")
+    .log_step(if (correlation_only) "Reading phenotype file..." else "Reading seeds and phenotype files...", level = 3)
     # Normalize the supported input forms before constructing the handler; empty
     # seed sets return through the common empty-output path.
-    seeds_ret <- .readSeeds(seeds, seeds_id_col)
+    seeds_ret <- if (correlation_only) list(data = NULL, id_col = seeds_id_col) else .readSeeds(seeds, seeds_id_col)
     .log_step("Validating sample group column in phenotype data...", level = 3)
     sample_group_col <- .requireSampleGroupCol(sample_group_col, "buildDMRs()")
     .log_step("Reading phenotype file...", level = 3)
     pheno <- .readPheno(pheno)
     seeds_df <- seeds_ret$data
     seeds_id_col <- seeds_ret$id_col
-    if (is.null(seeds_df) || nrow(seeds_df) == 0L) {
+    if (!correlation_only && (is.null(seeds_df) || nrow(seeds_df) == 0L)) {
         .log_warn("Provided seeds file has no data rows. Not proceeding.")
         .emptyOutputs(output_prefix)
         return(NULL)
@@ -4087,12 +4254,14 @@ buildDMRs <- function(
         beta_file_ext <- tools::file_ext(beta)
         if (beta_file_ext == "bed" || bed_provided) {
             bed_provided <- TRUE
-            seed_ids <- seeds_df[, seeds_id_col]
-            if (!all(grepl("^(chr)?[0-9XYM]+:[0-9]+$", seed_ids))) {
-                stop(
-                    "When providing a bed file as beta input,",
-                    " seed IDs must be in 'chr:pos' format."
-                )
+            if (!correlation_only) {
+                seed_ids <- seeds_df[, seeds_id_col]
+                if (!all(grepl("^(chr)?[0-9XYM]+:[0-9]+$", seed_ids))) {
+                    stop(
+                        "When providing a bed file as beta input,",
+                        " seed IDs must be in 'chr:pos' format."
+                    )
+                }
             }
             ret <- readCustomMethylationBedData(
                 bed_file = beta, pheno = pheno, genome = genome,
@@ -4130,7 +4299,7 @@ buildDMRs <- function(
     stopifnot(!is.null(max_pval))
     stopifnot(!is.null(min_seeds))
     stopifnot(!is.null(min_sites))
-    if (min_seeds < 2 && min_sites < 2) {
+    if (!correlation_only && min_seeds < 2 && min_sites < 2) {
         stop("min_seeds or min_sites must be at least 2, to define a DMR")
     }
     stopifnot(!is.null(max_lookup_dist))
@@ -4160,40 +4329,42 @@ buildDMRs <- function(
         }
     }
 
-    if (expansion_window == "auto") {
-        expansion_window <- if (array_based) -1 else 10000
-        if (array_based) {
-            .log_info(
-                "Setting expansion_window to -1 for array-based dataset,",
-                " meaning genome-wide connectivity will be computed during",
-                " expansion.",
-                level = 2
-            )
-        } else {
-            .log_info(
-                "Setting expansion_window to 10000 for sequencing-based dataset,",
-                " meaning connectivity during expansion will only be computed",
-                " within 10 kb windows around seed-derived DMRs.",
-                level = 2
-            )
+    if (!correlation_only) {
+        if (expansion_window == "auto") {
+            expansion_window <- if (array_based) -1 else 10000
+            if (array_based) {
+                .log_info(
+                    "Setting expansion_window to -1 for array-based dataset,",
+                    " meaning genome-wide connectivity will be computed during",
+                    " expansion.",
+                    level = 2
+                )
+            } else {
+                .log_info(
+                    "Setting expansion_window to 10000 for sequencing-based dataset,",
+                    " meaning connectivity during expansion will only be computed",
+                    " within 10 kb windows around seed-derived DMRs.",
+                    level = 2
+                )
+            }
         }
+        if (!is.numeric(expansion_window) || length(expansion_window) != 1 || is.na(expansion_window)) {
+            stop("expansion_window must be a numeric scalar.")
+        }
+        if (!is.numeric(max_bridge_seeds_gaps) || length(max_bridge_seeds_gaps) != 1 || is.na(max_bridge_seeds_gaps) || max_bridge_seeds_gaps < 0) {
+            stop("max_bridge_seeds_gaps must be a non-negative integer.")
+        }
+        max_bridge_seeds_gaps <- as.integer(max_bridge_seeds_gaps)
+        if (
+            !is.numeric(max_bridge_extension_gaps) ||
+                length(max_bridge_extension_gaps) != 1 ||
+                is.na(max_bridge_extension_gaps) ||
+                max_bridge_extension_gaps < 0
+        ) {
+            stop("max_bridge_extension_gaps must be a non-negative integer.")
+        }
+        max_bridge_extension_gaps <- as.integer(max_bridge_extension_gaps)
     }
-    if (!is.numeric(expansion_window) || length(expansion_window) != 1 || is.na(expansion_window)) {
-        stop("expansion_window must be a numeric scalar.")
-    }
-    if (!is.numeric(max_bridge_seeds_gaps) || length(max_bridge_seeds_gaps) != 1 || is.na(max_bridge_seeds_gaps) || max_bridge_seeds_gaps < 0) {
-        stop("max_bridge_seeds_gaps must be a non-negative integer.")
-    }
-    max_bridge_seeds_gaps <- as.integer(max_bridge_seeds_gaps)
-    if (
-        !is.numeric(max_bridge_extension_gaps) ||
-            length(max_bridge_extension_gaps) != 1 ||
-            is.na(max_bridge_extension_gaps) ||
-            max_bridge_extension_gaps < 0
-    ) {
-        stop("max_bridge_extension_gaps must be a non-negative integer.")
-    }
-    max_bridge_extension_gaps <- as.integer(max_bridge_extension_gaps)
     beta_col_names <- beta_handler$getBetaColNames()
     missing_pheno_samples <- setdiff(beta_col_names, rownames(pheno))
     if (length(missing_pheno_samples) > 0) {
@@ -4206,7 +4377,9 @@ buildDMRs <- function(
     # Align phenotype rows to beta columns before selecting detection groups.
     # Keep full metadata for effect summaries even when some groups are ignored.
     pheno <- pheno[beta_col_names, , drop = FALSE]
-    pheno <- .addCaseControlColumn(pheno)
+    if (!correlation_only) {
+        pheno <- .addCaseControlColumn(pheno)
+    }
 
     ignored_sample_groups_chr <- {
         if (is.null(ignored_sample_groups)) {
@@ -4217,19 +4390,23 @@ buildDMRs <- function(
         }
     }
     samples_selection_mask <- !(pheno[[sample_group_col]] %in% ignored_sample_groups_chr)
-    if ("case" %in% ignored_sample_groups_chr) {
+    if (!correlation_only && "case" %in% ignored_sample_groups_chr) {
         samples_selection_mask <- samples_selection_mask & (pheno[, .CASE_CONTROL_COL] != 1)
     }
-    if ("control" %in% ignored_sample_groups_chr) {
+    if (!correlation_only && "control" %in% ignored_sample_groups_chr) {
         samples_selection_mask <- samples_selection_mask & (pheno[, .CASE_CONTROL_COL] != 0)
     }
     beta_col_names_detection <- beta_col_names[samples_selection_mask]
-    if (length(beta_col_names_detection) < 2) {
+    if (!correlation_only && length(beta_col_names_detection) < 2) {
         stop("At least two samples are required after applying ignored_sample_groups.")
     }
     pheno_detection <- pheno[beta_col_names_detection, , drop = FALSE]
     sample_groups <- factor(pheno_detection[[sample_group_col]])
     group_inds <- split(seq_along(sample_groups), sample_groups)
+    if (correlation_only && (length(group_inds) != 1L || length(group_inds[[1L]]) < 3L ||
+        anyNA(sample_groups) || any(!nzchar(as.character(sample_groups))))) {
+        stop("Correlation-only mode requires exactly one selected sample group with at least three samples.", call. = FALSE)
+    }
     covariate_models <- .prepareGroupCovariateModels(pheno_detection, group_inds, covariates)
     testing_mode_per_group <- rep(testing_mode, length.out = length(unique(pheno_detection[[sample_group_col]])))
     names(testing_mode_per_group) <- unique(pheno_detection[[sample_group_col]])
@@ -4239,7 +4416,7 @@ buildDMRs <- function(
     )
     names(empirical_strategy_per_group) <- unique(pheno_detection[[sample_group_col]])
 
-    if (!is.null(output_prefix_base)) {
+    if (!is.null(output_prefix_base) && !correlation_only) {
         saveRDS(
             list(
                 pheno = pheno_detection,
@@ -4280,6 +4457,87 @@ buildDMRs <- function(
     }
     if (!exists("beta_chr_runs", inherits = FALSE)) {
         beta_chr_runs <- .chromosomeRunIndex(beta_chr, require_unique = TRUE)
+    }
+    if (correlation_only) {
+        chromosomes <- unique(as.character(beta_chr))
+        if (length(chromosomes) == 0L) {
+            stop("No measured sites are available for correlation statistics.", call. = FALSE)
+        }
+        chromosome_tasks <- .buildDMRsChromosomeTasks(
+            beta_handler = beta_handler,
+            beta_chr = beta_chr,
+            beta_locs_rownames = beta_locs_rownames,
+            chromosomes = chromosomes,
+            seed_ids = character(0),
+            seed_beta_index = integer(0),
+            seed_chr = character(0),
+            beta_col_names = beta_col_names_detection,
+            use_numeric_sequencing_rows = is.null(beta_locs_rownames),
+            chromosome_runs = beta_chr_runs
+        )
+        # Use the same chromosome/inner job allocation as DMR construction.
+        chr_parallel_jobs <- suppressWarnings(as.integer(getOption("CMEnt.chr_njobs", 3L)))
+        if (is.na(chr_parallel_jobs) || chr_parallel_jobs < 1L) {
+            chr_parallel_jobs <- 1L
+        }
+        chr_parallel_jobs <- min(chr_parallel_jobs, length(chromosome_tasks), max(1L, njobs))
+        chr_njobs <- if (chr_parallel_jobs > 1L) max(1L, floor(njobs / chr_parallel_jobs)) else njobs
+        memory_njobs <- max(1L, chr_parallel_jobs * chr_njobs)
+        correlation_args <- list(
+            X = chromosome_tasks,
+            FUN = .correlationStatisticsChromosomeTask,
+            beta_handler = beta_handler,
+            pheno = pheno_detection,
+            group_inds = group_inds,
+            testing_mode_per_group = testing_mode_per_group,
+            empirical_strategy_per_group = empirical_strategy_per_group,
+            col_names = beta_col_names_detection,
+            covariates = covariates,
+            covariate_models = covariate_models,
+            max_pval = max_pval,
+            max_lookup_dist = max_lookup_dist,
+            entanglement = entanglement,
+            ntries = ntries,
+            mid_p = mid_p,
+            njobs = chr_njobs,
+            memory_njobs = memory_njobs,
+            verbose = verbose
+        )
+        if (chr_parallel_jobs > 1L) {
+            correlation_args$BPPARAM <- .makeBiocParallelParam(chr_parallel_jobs, n_tasks = length(chromosome_tasks))
+            correlations <- do.call(.safeBiocParallelApply, correlation_args)
+        } else {
+            correlations <- do.call(lapply, correlation_args)
+        }
+        correlations <- do.call(rbind, unname(correlations))
+        rownames(correlations) <- NULL
+        if (!is.null(output_prefix_base)) {
+            saveRDS(
+                list(
+                    correlation_only = TRUE,
+                    pheno = pheno_detection,
+                    genome = genome,
+                    array = array,
+                    sample_group_col = sample_group_col,
+                    covariates = covariates,
+                    testing_mode = testing_mode,
+                    empirical_strategy = empirical_strategy,
+                    ntries = ntries,
+                    mid_p = mid_p,
+                    max_pval = max_pval,
+                    max_lookup_dist = max_lookup_dist,
+                    entanglement = entanglement
+                ),
+                file = paste0(output_prefix_base, ".meta.rds")
+            )
+            gz <- gzfile(paste0(output_prefix_base, ".correlations.tsv.gz"), "w")
+            tryCatch(
+                write.table(correlations, gz, sep = "\t", quote = FALSE, row.names = FALSE),
+                finally = close(gz)
+            )
+        }
+        .log_success("Correlation statistics complete.", level = 1)
+        return(invisible(correlations))
     }
     # Resolve seed identities once in genomic order. Sequencing backends can use
     # numeric positions without constructing a genome-wide row-name vector.

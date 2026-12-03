@@ -6,7 +6,7 @@
 \usage{
 buildDMRs(
   beta,
-  seeds,
+  seeds = NULL,
   pheno,
   seeds_id_col = NULL,
   sample_group_col = NULL,
@@ -40,7 +40,8 @@ buildDMRs(
   bed_chrom_col = "chrom",
   bed_start_col = "start",
   verbose = getOption("CMEnt.verbose", 1),
-  .load_debug = FALSE
+  .load_debug = FALSE,
+  correlation_only = FALSE
 )
 }
 \arguments{
@@ -53,7 +54,8 @@ with the locations separately saved and queried as a DelayedDataFrame. object.}
 \item{seeds}{Character. Path to the seeds (seeds, etc.) TSV file or the seeds dataframe,
 in a format like the one produced by dmpFinder. If a \code{pval}, \code{P.Value}, \code{p.value},
 or \code{p_value} column is present, DMR-level \code{pval} is computed from final
-supporting seed p-values using Stouffer's method and \code{qval} is FDR-corrected globally.}
+supporting seed p-values using Stouffer's method and \code{qval} is FDR-corrected globally.
+Required for DMR analysis; must be \code{NULL} when \code{correlation_only = TRUE}.}
 
 \item{pheno}{Character. Path to the phenotype TSV file or the phenotype dataframe,
 containing sample information including group labels and optionally covariates.}
@@ -155,10 +157,17 @@ In case the input has a .bed extension, this will be set to TRUE automatically.}
 Default is retrieved from option "CMEnt.verbose".}
 
 \item{.load_debug}{Logical. If TRUE, enables debug mode for loading beta files. Default is FALSE.}
+
+\item{correlation_only}{Logical. If \code{TRUE}, generate correlation statistics for
+all adjacent measured sites within each chromosome, without differential
+methylation or DMR construction. Requires exactly one selected sample group
+with at least three samples and \code{seeds = NULL}. Default is \code{FALSE}.}
 }
 \value{
-GRanges object of identified DMRs with metadata including DMR-level
-\code{pval} and FDR-adjusted \code{qval} when seed p-value aggregation is enabled.
+Normally, a GRanges object of identified DMRs with metadata including
+DMR-level \code{pval} and FDR-adjusted \code{qval} when seed p-value aggregation is enabled.
+With \code{correlation_only = TRUE}, invisibly returns a data frame of adjacent-site
+correlation statistics, as described below.
 }
 \description{
 This function assembles DMRs from a given set of seeds and a beta value file. It operates in three main stages:
@@ -183,6 +192,40 @@ and letting the function reconnect proximal sites during expansion using the
 ext_site_delta_beta parameter if needed. The p-value adjustment can be done using \code{\link[=combinePvalues]{combinePvalues()}} or other methods,
 but avoid filtering based on beta value thresholds or effect size cutoffs before running this function. For BSSeq data,
 \code{\link[=findDMPsBSSeq]{findDMPsBSSeq()}} performs seed finding using DSS.
+}
+
+\section{Correlation-only statistics}{
+
+Set \code{correlation_only = TRUE} to characterize one tissue or cell-type cohort
+using the same M-value transformation, within-group covariate adjustment,
+automatic test selection, correlation tests, chunking and chromosome/worker
+parallelism as DMR analysis. No DMP seeds or case/control labels are needed.
+\code{ignored_sample_groups} can exclude named groups before the single-group check;
+the special case/control aliases are not used in this mode.
+
+The returned table contains \code{chr}, \code{site1}, \code{start1}, \code{site2}, \code{start2},
+\code{distance}, \code{group}, \code{correlation} (Pearson coefficient on transformed,
+optionally adjusted values), \code{n} (observations used by the shared correlation
+calculation), \code{df}, \code{pval}, \code{connected}, \code{reason}, \code{testing_mode} and
+\code{empirical_strategy}. Parametric \code{df} accounts for the fitted covariate rank;
+empirical tests do not use a t-distribution. Missing beta values follow the
+existing transformation, which replaces missing transformed values by zero.
+Constant-site coefficients are reported as \code{NA}; connectivity decisions and
+p-values retain the selected entanglement policy, including the strong-mode
+constant-site convention. P-values test correlation, not differential methylation.
+
+Both passing and failing pairs are retained. Pairs beyond \code{max_lookup_dist}
+have missing correlation statistics and an explanatory \code{reason}. Chromosome
+boundaries never form pairs; chromosomes with a single site contribute no rows.
+Delta-beta shortcuts, seed p-value aggregation, gap bridging, region expansion,
+DMR scoring, gene annotation and motif extraction are not run. Their DMR-specific
+settings have no effect on the generated statistics.
+
+When \code{output_prefix} is supplied, the table is written to
+\verb{<output_prefix>.correlations.tsv.gz} and cohort metadata and requested test
+settings to \verb{<output_prefix>.meta.rds}. DMR and viewer beta files are not written.
+These statistics characterize the supplied cohort; loading external references,
+comparing cohorts and combining tissues are separate analyses.
 }
 
 \examples{

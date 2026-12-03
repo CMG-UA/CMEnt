@@ -94,3 +94,37 @@ test_that("container preparation runs after validation and before dispatch", {
     ), prepare_dependencies = prepare)
     expect_equal(state$events, c("prepare", "analysis"))
 })
+
+test_that("standalone correlation-only CLI preserves covariates without requiring seeds or case-control labels", {
+    skip_if_not_installed("optparse")
+    cli <- .loadStandaloneCMEntCLI()
+    samplesheet <- tempfile(fileext = ".tsv")
+    withr::defer(unlink(samplesheet))
+    pheno <- data.frame(
+        Sample_Name = c("sample-3", "sample-1", "sample-2"),
+        "Sample group" = "healthy", "Age (years)" = c(30L, 40L, 50L),
+        check.names = FALSE
+    )
+    write.table(pheno, samplesheet, sep = "\t", quote = FALSE, row.names = FALSE)
+    captured <- NULL
+    local_mocked_bindings(
+        buildDMRs = function(...) captured <<- list(...),
+        .package = "CMEnt"
+    )
+    cli$.runCMEntCLI(c(
+        "buildDMRs", "--correlation_only", "--beta", "beta.tsv",
+        "--samplesheet", samplesheet, "--sample_group_col", "Sample group",
+        "--covariates", "Age (years)", "--verbose", "0", "--njobs", "4"
+    ))
+    expect_true(captured$correlation_only)
+    expect_null(captured$seeds)
+    expect_null(captured$casecontrol_col)
+    rownames(pheno) <- pheno$Sample_Name
+    expect_identical(captured$pheno, pheno)
+    expect_equal(captured$covariates, "Age (years)")
+    expect_equal(captured$njobs, 4L)
+    expect_error(cli$.runCMEntCLI(c(
+        "buildDMRs", "--beta", "beta.tsv", "--samplesheet", samplesheet,
+        "--sample_group_col", "Sample group"
+    )), "Missing required option(s): --seeds_file", fixed = TRUE)
+})
