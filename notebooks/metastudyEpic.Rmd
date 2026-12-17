@@ -283,30 +283,6 @@ dmp_direction <- data.frame(
 )
 knitr::kable(dmp_direction, row.names = FALSE, caption = "Direction of published DMPs")
 ```
-```{r dmp-diagnostics, fig.width=8, fig.height=6, fig.cap="Distribution of available Tumor-minus-Stroma delta beta values for the published GSE244696 DMPs.", fig.alt="Histogram shows published DMP counts across delta beta values. A dashed vertical line marks zero; text labels give medians for DMPs with higher methylation in Tumor or Stroma."}
-sig_dmps_delta_beta_medians <- sig_dmps |>
-    group_by(Direction = ifelse(delta_beta_available > 0, "Higher in Tumor", "Higher in Stroma")) |>
-    summarise(
-        Median = median(delta_beta_available, na.rm = TRUE),
-        y = 1.1 * max(hist(delta_beta_available, breaks = 60, plot = FALSE)$counts, na.rm = TRUE)
-    )
-ggplot(sig_dmps, aes(x = delta_beta_available)) +
-    geom_histogram(bins = 60, fill = "#0072B2", color = "white", linewidth = 0.15) +
-    geom_vline(xintercept = 0, linetype = "dashed", color = "grey35") +
-    geom_text(
-        data = sig_dmps_delta_beta_medians,
-        aes(x = Median, y = y, label = paste0("Median: ", round(Median, 3))),
-        inherit.aes = FALSE,
-        color = "black",
-        fontface = "bold",
-        size = 3.5
-    ) +
-    theme_meta() +
-    labs(
-        title = "Effect Size for Published DMPs",
-        x = "Delta beta", y = "Published DMPs"
-    )
-```
 
 ## CMEnt Meta-Analysis DMRs
 
@@ -358,6 +334,45 @@ published_bumphunter <- CMEnt::annotateDMRsWithGenes(published_bumphunter, genom
 methods_list <- list(CMEnt = dmrs_cment, `BH` = published_bumphunter)
 ```
 
+
+```{r dmp-diagnostics, fig.width=8, fig.height=6, fig.cap="Distribution of available Tumor-minus-Stroma delta beta values for published GSE244696 DMPs, overlaid with the unique published DMPs incorporated as seeds into CMEnt DMRs. Both histograms use the same bins.", fig.alt="Grey bars show published DMP counts and blue bars show the subset used as seeds in CMEnt DMRs. A dashed vertical line marks zero; matching text labels give medians for each set and methylation direction."}
+cment_dmp_ids <- unique(unlist(strsplit(as.character(mcols(dmrs_cment)$seeds), ",", fixed = TRUE), use.names = FALSE))
+dmp_effect_df <- bind_rows(
+    sig_dmps |> mutate(Source = "Published DMPs"),
+    sig_dmps |> filter(site_id %in% cment_dmp_ids) |> mutate(Source = "CMEnt DMR DMPs")
+) |>
+    filter(is.finite(delta_beta_available))
+dmp_effect_breaks <- seq(min(dmp_effect_df$delta_beta_available), max(dmp_effect_df$delta_beta_available), length.out = 61)
+dmp_delta_beta_medians <- dmp_effect_df |>
+    group_by(Source, Direction = ifelse(delta_beta_available > 0, "Higher in Tumor", "Higher in Stroma")) |>
+    summarise(
+        Median = median(delta_beta_available),
+        y = 1.1 * max(hist(delta_beta_available, breaks = dmp_effect_breaks, plot = FALSE)$counts),
+        .groups = "drop"
+    )
+ggplot(dmp_effect_df, aes(x = delta_beta_available, fill = Source)) +
+    geom_histogram(data = filter(dmp_effect_df, Source == "Published DMPs"), breaks = dmp_effect_breaks,
+                   alpha = 0.45, color = "white", linewidth = 0.15) +
+    geom_histogram(data = filter(dmp_effect_df, Source == "CMEnt DMR DMPs"), breaks = dmp_effect_breaks,
+                   alpha = 0.75, color = "white", linewidth = 0.15) +
+    geom_vline(xintercept = 0, linetype = "dashed", color = "grey35") +
+    geom_text(
+        data = dmp_delta_beta_medians,
+        aes(x = Median, y = y, label = paste0("Median: ", round(Median, 3)), color = Source),
+        inherit.aes = FALSE,
+        fontface = "bold",
+        size = 3.5,
+        show.legend = FALSE
+    ) +
+    scale_fill_manual(name = NULL, values = c("Published DMPs" = "grey65", "CMEnt DMR DMPs" = "#0072B2"),
+                      breaks = c("Published DMPs", "CMEnt DMR DMPs")) +
+    scale_color_manual(values = c("Published DMPs" = "grey35", "CMEnt DMR DMPs" = "#0072B2")) +
+    theme_meta() +
+    labs(
+        title = "Effect Size for Published DMPs and DMPs Used by CMEnt DMRs",
+        x = "Delta beta", y = "DMPs"
+    )
+```
 
 ```{r cment_dmr_scatter_plot, fig.width=12, fig.height=6, fig.cap="DMR width versus Tumor-minus-Stroma delta beta in promoter and gene-body contexts, restricted to absolute delta beta of at least 0.05.", fig.alt="Two scatter panels plot context-specific delta beta against DMR width on a logarithmic axis. Red points indicate hypermethylation and blue points hypomethylation; bars and labels summarize medians and counts, and stars mark Mood median-test significance."}
 dmr_effect_df <- bind_rows(
